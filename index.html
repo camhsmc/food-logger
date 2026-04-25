@@ -431,8 +431,31 @@ body {
 
 .capture-dock > * { pointer-events: auto; }
 
+.capture-row {
+  display: flex;
+  gap: 10px;
+}
+
+.capture-btn-secondary {
+  flex: 0 0 68px;
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.15s, opacity 0.15s, border-color 0.2s;
+}
+
+.capture-btn-secondary:active { transform: scale(0.96); border-color: var(--orange); }
+.capture-btn-secondary svg { width: 26px; height: 26px; }
+
 .capture-btn {
-  width: 100%;
+  flex: 1;
   height: 68px;
   border-radius: 16px;
   background: var(--orange);
@@ -713,18 +736,44 @@ body {
 
 <div class="capture-dock">
   <input type="file" id="food-input" accept="image/*" capture="environment">
-  <button class="capture-btn" id="capture-btn" onclick="document.getElementById('food-input').click()">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
-      <circle cx="12" cy="13" r="4"/>
-    </svg>
-    <span class="btn-label">Log Food</span>
-  </button>
+  <div class="capture-row">
+    <button class="capture-btn" id="capture-btn" onclick="document.getElementById('food-input').click()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+        <circle cx="12" cy="13" r="4"/>
+      </svg>
+      <span class="btn-label">Log Food</span>
+    </button>
+    <button class="capture-btn-secondary" id="type-btn" aria-label="Add manual entry">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+        <rect x="2" y="6" width="20" height="13" rx="2"/>
+        <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01"/>
+        <path d="M8 14h8"/>
+      </svg>
+    </button>
+  </div>
 </div>
 
 <div class="toast" id="toast"></div>
 
 <div class="sheet-backdrop" id="sheet-backdrop"></div>
+
+<div class="sheet" id="add-sheet" role="dialog" aria-modal="true">
+  <div class="sheet-handle"></div>
+  <div class="sheet-title">Manual Entry</div>
+
+  <div class="sheet-section-label">What did you eat?</div>
+  <textarea
+    class="sheet-textarea"
+    id="add-textarea"
+    placeholder="e.g., two scrambled eggs and a piece of buttered toast"></textarea>
+
+  <button class="sheet-btn sheet-btn-primary" id="add-submit" disabled>
+    <span id="add-submit-label">Log It</span>
+  </button>
+  <button class="sheet-btn sheet-btn-cancel" id="add-cancel">Cancel</button>
+</div>
+
 <div class="sheet" id="sheet" role="dialog" aria-modal="true">
   <div class="sheet-handle"></div>
   <div class="sheet-title">Edit Entry</div>
@@ -1082,8 +1131,10 @@ function openSheet(id) {
 
 function closeSheet() {
   sheet.classList.remove('open');
-  backdrop.classList.remove('open');
-  document.body.style.overflow = '';
+  if (!document.getElementById('add-sheet').classList.contains('open')) {
+    backdrop.classList.remove('open');
+    document.body.style.overflow = '';
+  }
   editingId = null;
   resetDeleteButton();
 }
@@ -1200,8 +1251,74 @@ entriesEl.addEventListener('touchcancel', () => {
   swipeEntry = null;
 });
 
-backdrop.addEventListener('click', closeSheet);
+backdrop.addEventListener('click', () => { closeSheet(); closeAddSheet(); });
 sheetCancel.addEventListener('click', closeSheet);
+
+// ── Manual add ──
+const addSheet = document.getElementById('add-sheet');
+const addTextarea = document.getElementById('add-textarea');
+const addSubmit = document.getElementById('add-submit');
+const addSubmitLabel = document.getElementById('add-submit-label');
+const addCancel = document.getElementById('add-cancel');
+
+function openAddSheet() {
+  addTextarea.value = '';
+  addSubmit.disabled = true;
+  addSheet.classList.add('open');
+  backdrop.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  setTimeout(() => addTextarea.focus(), 200);
+}
+
+function closeAddSheet() {
+  addSheet.classList.remove('open');
+  if (!sheet.classList.contains('open')) {
+    backdrop.classList.remove('open');
+    document.body.style.overflow = '';
+  }
+}
+
+document.getElementById('type-btn').addEventListener('click', openAddSheet);
+addCancel.addEventListener('click', closeAddSheet);
+
+addTextarea.addEventListener('input', () => {
+  addSubmit.disabled = addTextarea.value.trim().length === 0;
+});
+
+addSubmit.addEventListener('click', async () => {
+  const description = addTextarea.value.trim();
+  if (!description) return;
+
+  addSubmit.classList.add('loading');
+  addSubmitLabel.textContent = 'Analyzing…';
+  addCancel.disabled = true;
+
+  try {
+    const res = await fetch(EDGE_FUNCTION_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        food_description: description,
+        logged_at: new Date().toISOString()
+      })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`✓ ${data.food_name} logged`);
+      closeAddSheet();
+      await refresh();
+    } else {
+      showToast('Logging failed', true);
+    }
+  } catch (err) {
+    console.error(err);
+    showToast('Logging failed', true);
+  } finally {
+    addSubmit.classList.remove('loading');
+    addSubmitLabel.textContent = 'Log It';
+    addCancel.disabled = false;
+  }
+});
 
 sheetTextarea.addEventListener('input', () => {
   sheetReanalyze.disabled = sheetTextarea.value.trim().length === 0;
