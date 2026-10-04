@@ -679,6 +679,34 @@ body {
   .sheet { max-width: 480px; left: 50%; transform: translateX(-50%) translateY(100%); border-radius: 20px 20px 0 0; }
   .sheet.open { transform: translateX(-50%) translateY(0); }
 }
+/* ── PASSPHRASE GATE (full-screen, above everything) ── */
+#codeGate {
+  position: fixed; inset: 0; z-index: 1000;
+  background: var(--bg);
+  display: none; align-items: center; justify-content: center;
+  padding: 24px;
+}
+#codeGate.show { display: flex; }
+.code-box { width: 100%; max-width: 340px; }
+.code-box h2 {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 34px; letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.code-box p { color: var(--soft); font-size: 14px; margin-bottom: 16px; }
+#codeInput {
+  width: 100%; height: 52px; padding: 0 14px; margin-bottom: 12px;
+  background: var(--card); color: var(--text);
+  border: 1px solid var(--border); border-radius: 14px;
+  font-family: 'DM Sans', sans-serif; font-size: 16px;
+}
+#codeBtn {
+  width: 100%; height: 52px; border: none; border-radius: 14px;
+  background: var(--orange); color: #fff; cursor: pointer;
+  font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 0.08em;
+}
+#codeBtn:disabled { opacity: 0.6; }
+#codeErr { color: var(--red); font-size: 14px; min-height: 20px; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -800,6 +828,17 @@ body {
   <button class="sheet-btn sheet-btn-cancel" id="sheet-cancel">Cancel</button>
 </div>
 
+<!-- Passphrase gate: shown until this device has a valid passphrase -->
+<div id="codeGate">
+  <div class="code-box">
+    <h2>Family passphrase</h2>
+    <p>Enter the passphrase once on this device.</p>
+    <input type="password" id="codeInput" autocomplete="current-password">
+    <button id="codeBtn">Unlock</button>
+    <div id="codeErr"></div>
+  </div>
+</div>
+
 <script>
 // ═══════════════════════════════════════════
 // CONFIG
@@ -807,6 +846,39 @@ body {
 const SUPABASE_URL = 'https://optzbdbavpnxstpxrpbh.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_OujPUygbQI0CuYbrOub5kg_ExbErjAZ';
 const EDGE_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/analyze-food`;
+
+// Database passphrase: typed once per device, kept in localStorage (never in the source).
+const CODE_KEY = 'cerebro_code_owner';
+function getCode() {
+  try { return localStorage.getItem(CODE_KEY) || ''; } catch (e) { return ''; }
+}
+function setCode(v) {
+  try { localStorage.setItem(CODE_KEY, v); } catch (e) {}
+}
+function clearCode() {
+  try { localStorage.removeItem(CODE_KEY); } catch (e) {}
+}
+
+// Headers for every /rest/v1 call. Read per request so a new passphrase takes effect at once.
+// (Not used for the analyze-food edge function.)
+function dbHeaders(extra) {
+  return Object.assign({ 'apikey': SUPABASE_KEY, 'x-cerebro-code': getCode() }, extra || {});
+}
+
+// Ask the database if a passphrase is right. true / false, or null if we could not reach it.
+async function codeOk(code) {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/cerebro_code_ok`, {
+      method: 'POST',
+      headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json', 'x-cerebro-code': code },
+      body: JSON.stringify({ grp: 'owner' })
+    });
+    if (!res.ok) return false;
+    return (await res.json()) === true;
+  } catch (e) {
+    return null;
+  }
+}
 
 const TARGETS = {
   calories: 2700,
@@ -861,7 +933,7 @@ function pct(value, target) {
 // ═══════════════════════════════════════════
 async function sbSelect(query) {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${query}`, {
-    headers: { 'apikey': SUPABASE_KEY }
+    headers: dbHeaders()
   });
   if (!res.ok) throw new Error(`Supabase ${res.status}`);
   return res.json();
@@ -1172,7 +1244,7 @@ async function deleteEntry(id) {
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/food_log?id=eq.${id}`, {
       method: 'DELETE',
-      headers: { 'apikey': SUPABASE_KEY, 'Prefer': 'return=minimal' }
+      headers: dbHeaders({ 'Prefer': 'return=minimal' })
     });
     if (!res.ok) throw new Error(`Delete failed: ${res.status}`);
     showToast('✓ Entry deleted');
@@ -1379,7 +1451,7 @@ sheetDelete.addEventListener('click', async () => {
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/food_log?id=eq.${editingId}`, {
       method: 'DELETE',
-      headers: { 'apikey': SUPABASE_KEY, 'Prefer': 'return=minimal' }
+      headers: dbHeaders({ 'Prefer': 'return=minimal' })
     });
     if (!res.ok) throw new Error(`Delete failed: ${res.status}`);
     showToast('✓ Entry deleted');
@@ -1398,8 +1470,50 @@ sheetDelete.addEventListener('click', async () => {
 // ═══════════════════════════════════════════
 // INIT
 // ═══════════════════════════════════════════
-document.getElementById('date-label').textContent = formatDateLabel(todayCT());
-refresh();
+// Normal startup (runs only once we know the passphrase is good, or could not be checked).
+function startApp() {
+  document.getElementById('date-label').textContent = formatDateLabel(todayCT());
+  refresh();
+}
+
+// ── Passphrase gate ──
+const codeGate = document.getElementById('codeGate');
+const codeInput = document.getElementById('codeInput');
+const codeBtn = document.getElementById('codeBtn');
+const codeErr = document.getElementById('codeErr');
+
+function showGate() {
+  codeGate.classList.add('show');
+  codeInput.focus();
+}
+
+async function submitCode() {
+  const code = codeInput.value;
+  if (!code) return;
+  codeBtn.disabled = true;
+  codeErr.textContent = '';
+  const ok = await codeOk(code);
+  codeBtn.disabled = false;
+  if (ok === true) {
+    setCode(code);
+    codeGate.classList.remove('show');
+    startApp();
+  } else if (ok === false) {
+    codeErr.textContent = 'That passphrase is not right.';
+  } else {
+    codeErr.textContent = 'Could not reach the database. Check your connection and try again.';
+  }
+}
+codeBtn.addEventListener('click', submitCode);
+codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') submitCode(); });
+
+// Boot: no database call happens before this check.
+(async function boot() {
+  if (!getCode()) { showGate(); return; }
+  const ok = await codeOk(getCode());
+  if (ok === false) { clearCode(); showGate(); return; }
+  startApp();   // true, or null (offline): carry on as before
+})();
 </script>
 </body>
 </html>
